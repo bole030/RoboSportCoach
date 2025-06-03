@@ -1,0 +1,1 @@
+npm run build; rsync -rv build 6:; ssh 6 "pm2 restart sk";

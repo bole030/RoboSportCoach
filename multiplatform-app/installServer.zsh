@@ -1,0 +1,1 @@
+rsync -rv build 6:; rsync -rv package.json 6:build/package.json; rsync -rv package-lock.json 6:build/package-lock.json; ssh 6 "cd build; npm ci --omit dev; cd ..; pm2 start --name sk 'node build'";

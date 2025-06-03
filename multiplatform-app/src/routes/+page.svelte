@@ -3,104 +3,21 @@
   import {
     FilesetResolver,
     PoseLandmarker,
+    HandLandmarker, // Import HandLandmarker
     DrawingUtils,
-    type NormalizedLandmark,
+    type Landmark,
   } from "@mediapipe/tasks-vision";
 
   let canvasEl: HTMLCanvasElement;
   let videoEl: HTMLVideoElement;
   let poseLandmarker: PoseLandmarker | undefined;
+  let handLandmarker: HandLandmarker | undefined; // State for the hand landmarker
   let animationFrameId: number;
-  let videoReady: boolean = false; // New state to track if video is truly ready
+  let videoReady: boolean = false;
+  let drawUtils: DrawingUtils;
 
-  let positions: NormalizedLandmark[] = $state([]);
-
+  // Svelte 5 state variables
   let good: boolean = $state(false);
-
-  onMount(async () => {
-    videoEl = document.createElement("video");
-    videoEl.autoplay = true;
-    videoEl.playsInline = true;
-    videoEl.muted = true; // Mute the video to help with autoplay policies
-    document.body.appendChild(videoEl);
-    videoEl.style.display = "none"; // Hide if you only want canvas output
-
-    try {
-      console.log("Loading MediaPipe vision tasks...");
-      const vision = await FilesetResolver.forVisionTasks("/mediapipe-wasm");
-      console.log("Creating PoseLandmarker...");
-      poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: "/models/pose_landmarker_full.task",
-          delegate: "GPU",
-        },
-        runningMode: "VIDEO",
-      });
-      console.log("PoseLandmarker loaded.");
-
-      try {
-        console.log("Requesting camera access...");
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-        });
-        videoEl.srcObject = stream;
-
-        await new Promise<void>((resolve) => {
-          videoEl.onloadedmetadata = () => {
-            console.log("Video metadata loaded.");
-            resolve();
-          };
-        });
-
-        await videoEl.play();
-        videoReady = true;
-      } catch (err) {
-        console.error("Camera access or video playback error:", err);
-        alert(
-          "Could not access camera or play video. Please ensure camera permissions are granted and try again."
-        );
-        return;
-      }
-
-      canvasEl.width = videoEl.videoWidth;
-      canvasEl.height = videoEl.videoHeight;
-      console.log(`Canvas size set to: ${canvasEl.width}x${canvasEl.height}`);
-
-      if (videoReady) {
-        console.log("Starting video processing loop...");
-        animationFrameId = requestAnimationFrame(processFrame);
-      }
-    } catch (error) {
-      console.error(
-        "Error during MediaPipe initialization or model loading:",
-        error
-      );
-      alert("Failed to load necessary components. Check console for details.");
-    }
-  });
-
-  onDestroy(() => {
-    console.log("Cleaning up resources...");
-    if (animationFrameId) {
-      cancelAnimationFrame(animationFrameId);
-    }
-    if (videoEl) {
-      videoEl.pause();
-      if (videoEl.srcObject) {
-        (videoEl.srcObject as MediaStream)
-          .getTracks()
-          .forEach((track) => track.stop());
-        videoEl.srcObject = null;
-      }
-      if (videoEl.parentNode) {
-        videoEl.parentNode.removeChild(videoEl);
-      }
-    }
-    if (poseLandmarker) {
-      poseLandmarker.close();
-    }
-    console.log("Cleanup complete.");
-  });
 
   interface Point3D {
     x: number;
@@ -108,220 +25,219 @@
     z: number;
   }
 
-  let point1: Point3D = $state({
-    x: 0,
-    y: 0,
-    z: 0,
+  // Initialize state for joint positions
+  let rShoulder: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let lShoulder: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let rElbow: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let lElbow: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let rWrist: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let lWrist: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let rHip: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let lHip: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let rKnee: Point3D = $state({ x: 0, y: 0, z: 0 });
+  let lKnee: Point3D = $state({ x: 0, y: 0, z: 0 });
+
+  // Initialize state for angles
+  let angle_elbow_r: number = $state(0);
+  let angle_elbow_l: number = $state(0);
+  let angle_armpit_r: number = $state(0);
+  let angle_armpit_l: number = $state(0);
+  let angle_planck_r: number = $state(0);
+  let angle_planck_l: number = $state(0);
+
+  onMount(async () => {
+    videoEl = document.createElement("video");
+    videoEl.autoplay = true;
+    videoEl.playsInline = true;
+    videoEl.muted = true;
+    document.body.appendChild(videoEl);
+    videoEl.style.display = "none";
+
+    try {
+      const vision = await FilesetResolver.forVisionTasks("/mediapipe-wasm");
+
+      // Load both models in parallel for faster startup
+      [poseLandmarker, handLandmarker] = await Promise.all([
+        PoseLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: `/models/pose_landmarker_full.task`,
+            delegate: "GPU",
+          },
+          runningMode: "VIDEO",
+          numPoses: 1,
+        }),
+        HandLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: `/models/hand_landmarker.task`,
+            delegate: "GPU",
+          },
+          runningMode: "VIDEO",
+          numHands: 2,
+        }),
+      ]);
+
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      videoEl.srcObject = stream;
+
+      videoEl.onloadedmetadata = async () => {
+        await videoEl.play();
+        videoReady = true;
+        canvasEl.width = videoEl.videoWidth;
+        canvasEl.height = videoEl.videoHeight;
+        const ctx = canvasEl.getContext("2d")!;
+        drawUtils = new DrawingUtils(ctx);
+        animationFrameId = requestAnimationFrame(processFrame);
+      };
+    } catch (error) {
+      console.error("Initialization Error:", error);
+      alert("Failed to initialize. Check console for details.");
+    }
   });
-  let point2: Point3D = $state({
-    x: 0,
-    y: 0,
-    z: 0,
+
+  onDestroy(() => {
+    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    if (videoEl?.srcObject) {
+      (videoEl.srcObject as MediaStream)
+        .getTracks()
+        .forEach((track) => track.stop());
+    }
+    poseLandmarker?.close();
+    handLandmarker?.close();
   });
-  let point3: Point3D = $state({
-    x: 0,
-    y: 0,
-    z: 0,
-  });
-  let point4: Point3D = $state({
-    x: 0,
-    y: 0,
-    z: 0,
-  });
-  let point5: Point3D = $state({
-    x: 0,
-    y: 0,
-    z: 0,
-  });
-  let point6: Point3D = $state({
-    x: 0,
-    y: 0,
-    z: 0,
-  });
-  let anglel: number = $state(0);
-  let angler: number = $state(0);
 
   function calculateAngle(A: Point3D, B: Point3D, C: Point3D): number {
-    // Create vectors BA and BC
     const BA_x = A.x - B.x;
     const BA_y = A.y - B.y;
     const BA_z = A.z - B.z;
-
     const BC_x = C.x - B.x;
     const BC_y = C.y - B.y;
     const BC_z = C.z - B.z;
-
-    // Calculate dot product: BA · BC
     const dotProduct = BA_x * BC_x + BA_y * BC_y + BA_z * BC_z;
-
-    // Calculate magnitudes (lengths) of vectors
-    const magnitudeBA = Math.sqrt(BA_x * BA_x + BA_y * BA_y + BA_z * BA_z);
-    const magnitudeBC = Math.sqrt(BC_x * BC_x + BC_y * BC_y + BC_z * BC_z);
-
-    // Handle cases where one of the magnitudes is zero (points are identical)
-    if (magnitudeBA === 0 || magnitudeBC === 0) {
-      return 0.0;
-    }
-
-    // Calculate cosine of the angle
+    const magnitudeBA = Math.sqrt(BA_x ** 2 + BA_y ** 2 + BA_z ** 2);
+    const magnitudeBC = Math.sqrt(BC_x ** 2 + BC_y ** 2 + BC_z ** 2);
+    if (magnitudeBA === 0 || magnitudeBC === 0) return 0;
     let cosineAngle = dotProduct / (magnitudeBA * magnitudeBC);
-
-    // Clamp cosineAngle to the valid range [-1, 1] to prevent NaN from Math.acos
-    // due to floating point inaccuracies
     cosineAngle = Math.max(-1, Math.min(1, cosineAngle));
-
-    // Calculate angle in radians and convert to degrees
-    const angleRadians = Math.acos(cosineAngle);
-    const angleDegrees = angleRadians * (180 / Math.PI);
-
-    return angleDegrees;
-  }
-  function calculateAngle2D(A: Point3D, B: Point3D, C: Point3D): number {
-    // Create vectors BA and BC
-    const BA_x = A.x - B.x;
-    const BA_y = A.y - B.y;
-
-    const BC_x = C.x - B.x;
-    const BC_y = C.y - B.y;
-
-    // Calculate dot product: BA · BC
-    const dotProduct = BA_x * BC_x + BA_y * BC_y;
-
-    // Calculate magnitudes (lengths) of vectors
-    const magnitudeBA = Math.sqrt(BA_x * BA_x + BA_y * BA_y);
-    const magnitudeBC = Math.sqrt(BC_x * BC_x + BC_y * BC_y);
-
-    // Handle cases where one of the magnitudes is zero (points are identical)
-    if (magnitudeBA === 0 || magnitudeBC === 0) {
-      return 0.0;
-    }
-
-    // Calculate cosine of the angle
-    let cosineAngle = dotProduct / (magnitudeBA * magnitudeBC);
-
-    // Clamp cosineAngle to the valid range [-1, 1] to prevent NaN from Math.acos
-    // due to floating point inaccuracies
-    cosineAngle = Math.max(-1, Math.min(1, cosineAngle));
-
-    // Calculate angle in radians and convert to degrees
-    const angleRadians = Math.acos(cosineAngle);
-    const angleDegrees = angleRadians * (180 / Math.PI);
-
-    return angleDegrees;
+    return Math.acos(cosineAngle) * (180 / Math.PI);
   }
 
   async function processFrame() {
-    if (poseLandmarker && videoReady && videoEl.readyState >= 2) {
-      const now = performance.now();
-      const result = await poseLandmarker.detectForVideo(videoEl, now);
+    if (
+      !poseLandmarker ||
+      !handLandmarker ||
+      !videoReady ||
+      !drawUtils ||
+      videoEl.readyState < 2
+    ) {
+      requestAnimationFrame(processFrame);
+      return;
+    }
 
-      const ctx = canvasEl.getContext("2d")!;
-      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-      ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+    const now = performance.now();
+    const poseResult = await poseLandmarker.detectForVideo(videoEl, now);
+    const handResult = await handLandmarker.detectForVideo(videoEl, now);
 
-      const draw = new DrawingUtils(ctx);
-      if (result.landmarks) {
-        for (const landmarks of result.landmarks) {
-          positions = landmarks;
-          if (positions[11]) {
-            point1.x = positions[11].x;
-            point1.y = positions[11].y;
-            point1.z = positions[11].z;
-          }
-          if (positions[13]) {
-            point2.x = positions[13].x;
-            point2.y = positions[13].y;
-            point2.z = positions[13].z;
-          }
-          if (positions[15]) {
-            point3.x = positions[15].x;
-            point3.y = positions[15].y;
-            point3.z = positions[15].z;
-          }
-          if (positions[12]) {
-            point4.x = positions[12].x;
-            point4.y = positions[12].y;
-            point4.z = positions[12].z;
-          }
-          if (positions[14]) {
-            point5.x = positions[14].x;
-            point5.y = positions[14].y;
-            point5.z = positions[14].z;
-          }
-          if (positions[16]) {
-            point6.x = positions[16].x;
-            point6.y = positions[16].y;
-            point6.z = positions[16].z;
-          }
-          anglel = Math.round(calculateAngle2D(point1, point2, point3));
-          angler = Math.round(calculateAngle2D(point4, point5, point6));
+    const ctx = canvasEl.getContext("2d")!;
+    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
 
-          if (anglel < 50 || angler < 50) good = true;
-          else good = false;
-          draw.drawConnectors(landmarks, PoseLandmarker.POSE_CONNECTIONS);
-          draw.drawLandmarks(landmarks, {
-            radius: (data) => DrawingUtils.lerp(data.from!.z, -0.15, 0.1, 5, 1),
+    if (poseResult.worldLandmarks && poseResult.worldLandmarks.length > 0) {
+      const poseWorldLandmarks = poseResult.worldLandmarks[0];
+
+      rShoulder = poseWorldLandmarks[11];
+      lShoulder = poseWorldLandmarks[12];
+      rElbow = poseWorldLandmarks[13];
+      lElbow = poseWorldLandmarks[14];
+      rWrist = poseWorldLandmarks[15];
+      lWrist = poseWorldLandmarks[16];
+      rHip = poseWorldLandmarks[23];
+      lHip = poseWorldLandmarks[24];
+      rKnee = poseWorldLandmarks[25];
+      lKnee = poseWorldLandmarks[26];
+
+      if (handResult.landmarks && handResult.landmarks.length > 0) {
+        if (handResult.handedness[0][0].categoryName === "Right") {
+          rWrist = handResult.landmarks[0][0];
+        } else if (handResult.handedness[0][0].categoryName === "Left") {
+          lWrist = handResult.landmarks[0][0];
+        }
+      }
+
+      angle_elbow_r = Math.round(calculateAngle(rShoulder, rElbow, rWrist));
+      angle_elbow_l = Math.round(calculateAngle(lShoulder, lElbow, lWrist));
+      angle_armpit_r = Math.round(calculateAngle(rElbow, rShoulder, rHip));
+      angle_armpit_l = Math.round(calculateAngle(lElbow, lShoulder, lHip));
+      angle_planck_r = Math.round(calculateAngle(rShoulder, rHip, rKnee));
+      angle_planck_l = Math.round(calculateAngle(lShoulder, lHip, lKnee));
+
+      // drawing pose
+      const poseScreenLandmarks = poseResult.landmarks[0];
+      drawUtils.drawConnectors(
+        poseScreenLandmarks,
+        PoseLandmarker.POSE_CONNECTIONS
+      );
+      drawUtils.drawLandmarks(poseScreenLandmarks, { radius: 5 });
+
+      // drawing hands
+      if (handResult.landmarks && handResult.landmarks.length > 0) {
+        for (const handScreenLandmarks of handResult.landmarks) {
+          drawUtils.drawConnectors(
+            handScreenLandmarks,
+            HandLandmarker.HAND_CONNECTIONS
+          );
+          drawUtils.drawLandmarks(handScreenLandmarks, {
+            radius: 3,
+            color: "#FFD700",
           });
         }
       }
-    } else {
-      // Log if conditions aren't met, to help debug why it's not processing
-      console.log(
-        "Waiting for video/landmarker to be ready. Current state: ",
-        "landmarker:",
-        !!poseLandmarker,
-        "videoReady:",
-        videoReady,
-        "readyState:",
-        videoEl ? videoEl.readyState : "N/A"
-      );
     }
 
-    animationFrameId = requestAnimationFrame(processFrame);
+    requestAnimationFrame(processFrame);
   }
 </script>
 
 <div class="absolute w-screen h-screen {good ? 'bg-green-700' : 'bg-zinc-800'}">
-  <div class="flex flex-row justify-center">
-    <div class="w-[50%] flex flex-col justify-center">
-      <canvas bind:this={canvasEl} class="w-full"></canvas>
-      <div class="w-full flex justify-center">
-        {#if positions.length == 0}
-          <p>Loading...</p>
-        {/if}
-        <div class="flex flex-col">
-          <div>
-            <!-- {anglel} -->
-
-            {#if anglel > 50}
-              left open
-            {:else}
-              left closed
-            {/if}
-          </div>
-          <div>
-            <!-- {angler} -->
-            {#if angler > 50}
-              right open
-            {:else}
-              right closed
-            {/if}
-          </div>
-        </div>
-      </div>
-      <div
-        class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4"
-      >
-        <!-- {#each positions as position, index}
-          {#if index == 11 || index == 13 || index == 15}
-            <div class="text-left text-wrap">
-              {position.x}<br />
-              {position.y}<br />
-              {position.z}<br />
-              <br />
-            </div>
+  <div class="w-full h-full flex flex-row">
+    <canvas bind:this={canvasEl} class="w-[80%] h-max"></canvas>
+    <div class="w-[20%] flex justify-center">
+      <div class="flex flex-col text-white">
+        {#if rWrist.y > rKnee.y && lWrist.y > lKnee.y}
+          <p>Plank Pose Detected</p>
+          {#if angle_armpit_r < 90 && angle_armpit_r > 40 && angle_armpit_l < 90 && angle_armpit_l > 40 && angle_planck_r < 190 && angle_planck_r > 160 && angle_planck_l < 190 && angle_planck_l > 160}
+            <p class="text-green-400 font-bold">Correct Plank</p>
           {/if}
-        {/each} -->
+          <div class="grid grid-cols-2 gap-4">
+            <div
+              class={angle_armpit_r < 90 && angle_armpit_r > 40
+                ? "text-green-400"
+                : "text-red-400"}
+            >
+              Right Armpit: {angle_armpit_r}°
+            </div>
+            <div
+              class={angle_armpit_l < 90 && angle_armpit_l > 40
+                ? "text-green-400"
+                : "text-red-400"}
+            >
+              Left Armpit: {angle_armpit_l}°
+            </div>
+            <div
+              class={angle_planck_r < 190 && angle_planck_r > 160
+                ? "text-green-400"
+                : "text-red-400"}
+            >
+              Right Hip: {angle_planck_r}°
+            </div>
+            <div
+              class={angle_planck_l < 190 && angle_planck_l > 160
+                ? "text-green-400"
+                : "text-red-400"}
+            >
+              Left Hip: {angle_planck_l}°
+            </div>
+          </div>
+        {/if}
       </div>
     </div>
   </div>
@@ -331,5 +247,6 @@
   canvas {
     max-width: 100%;
     height: auto;
+    transform: scaleX(-1);
   }
 </style>
