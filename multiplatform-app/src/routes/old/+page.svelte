@@ -63,7 +63,9 @@
         numPoses: 1, // Optimize for a single person
       });
 
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        facingMode: "environment",
+        video: true });
       videoEl.srcObject = stream;
 
       videoEl.onloadedmetadata = async () => {

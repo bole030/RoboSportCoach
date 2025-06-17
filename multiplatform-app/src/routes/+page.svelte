@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { TextToSpeech} from "@capacitor-community/text-to-speech";
+  import { SpeechRecognition} from "@capacitor-community/speech-recognition";
   import {
     FilesetResolver,
     PoseLandmarker,
-    HandLandmarker, // Import HandLandmarker
     DrawingUtils,
     type Landmark,
   } from "@mediapipe/tasks-vision";
@@ -11,13 +12,16 @@
   let canvasEl: HTMLCanvasElement;
   let videoEl: HTMLVideoElement;
   let poseLandmarker: PoseLandmarker | undefined;
-  let handLandmarker: HandLandmarker | undefined; // State for the hand landmarker
   let animationFrameId: number;
   let videoReady: boolean = false;
   let drawUtils: DrawingUtils;
 
+
+
   // Svelte 5 state variables
   let good: boolean = $state(false);
+
+  let start: boolean = false;
 
   interface Point3D {
     x: number;
@@ -45,6 +49,9 @@
   let angle_planck_r: number = $state(0);
   let angle_planck_l: number = $state(0);
 
+  // Initialize time for TTS
+  let timeout: boolean = false;
+
   onMount(async () => {
     videoEl = document.createElement("video");
     videoEl.autoplay = true;
@@ -53,11 +60,24 @@
     document.body.appendChild(videoEl);
     videoEl.style.display = "none";
 
+    SpeechRecognition.available();
+
+   await SpeechRecognition.requestPermissions();
+
+   SpeechRecognition.start({
+              language: "en-US",
+              maxResults: 5,
+              partialResults: true,
+          });
+
+   SpeechRecognition.addListener('partialResults', (data:any) => {
+              console.log("test")
+              console.log(data.matches)});
     try {
       const vision = await FilesetResolver.forVisionTasks("/mediapipe-wasm");
 
       // Load both models in parallel for faster startup
-      [poseLandmarker, handLandmarker] = await Promise.all([
+      [poseLandmarker] = await Promise.all([
         PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath: `/models/pose_landmarker_full.task`,
@@ -65,18 +85,12 @@
           },
           runningMode: "VIDEO",
           numPoses: 1,
-        }),
-        HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: `/models/hand_landmarker.task`,
-            delegate: "GPU",
-          },
-          runningMode: "VIDEO",
-          numHands: 2,
-        }),
+        })
       ]);
 
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+       facingMode: "environment",
+       video: true});
       videoEl.srcObject = stream;
 
       videoEl.onloadedmetadata = async () => {
@@ -124,7 +138,6 @@
   async function processFrame() {
     if (
       !poseLandmarker ||
-      !handLandmarker ||
       !videoReady ||
       !drawUtils ||
       videoEl.readyState < 2
@@ -133,9 +146,9 @@
       return;
     }
 
+
     const now = performance.now();
     const poseResult = await poseLandmarker.detectForVideo(videoEl, now);
-    const handResult = await handLandmarker.detectForVideo(videoEl, now);
 
     const ctx = canvasEl.getContext("2d")!;
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
@@ -155,21 +168,24 @@
       rKnee = poseWorldLandmarks[25];
       lKnee = poseWorldLandmarks[26];
 
-      if (handResult.landmarks && handResult.landmarks.length > 0) {
-        if (handResult.handedness[0][0].categoryName === "Right") {
-          rWrist = handResult.landmarks[0][0];
-        } else if (handResult.handedness[0][0].categoryName === "Left") {
-          lWrist = handResult.landmarks[0][0];
-        }
-      }
-
       angle_elbow_r = Math.round(calculateAngle(rShoulder, rElbow, rWrist));
       angle_elbow_l = Math.round(calculateAngle(lShoulder, lElbow, lWrist));
       angle_armpit_r = Math.round(calculateAngle(rElbow, rShoulder, rHip));
       angle_armpit_l = Math.round(calculateAngle(lElbow, lShoulder, lHip));
       angle_planck_r = Math.round(calculateAngle(rShoulder, rHip, rKnee));
       angle_planck_l = Math.round(calculateAngle(lShoulder, lHip, lKnee));
+      const height_dif_r = rHip.x-rElbow.x;
+      const height_dif_l = lHip.x-lElbow.x;
 
+      if (height_dif_r <= 0 || height_dif_l <= 0 || angle_planck_r > 190 || angle_planck_l > 190)
+        {speakUp("Rücken zu niedrig");}
+      else if (angle_planck_r < 160 || angle_planck_l < 160)
+        {speakUp("Rücken zu hoch");}
+      else if (angle_armpit_r > 90 || angle_armpit_l > 90)
+        {speakUp("Arm zu weit vorne");}
+      else if (angle_armpit_r < 40 || angle_armpit_l < 40)
+        {speakUp("Arme zu weit hinten");}
+      else speakUp("Good plank");
       // drawing pose
       const poseScreenLandmarks = poseResult.landmarks[0];
       drawUtils.drawConnectors(
@@ -177,23 +193,17 @@
         PoseLandmarker.POSE_CONNECTIONS
       );
       drawUtils.drawLandmarks(poseScreenLandmarks, { radius: 5 });
-
-      // drawing hands
-      if (handResult.landmarks && handResult.landmarks.length > 0) {
-        for (const handScreenLandmarks of handResult.landmarks) {
-          drawUtils.drawConnectors(
-            handScreenLandmarks,
-            HandLandmarker.HAND_CONNECTIONS
-          );
-          drawUtils.drawLandmarks(handScreenLandmarks, {
-            radius: 3,
-            color: "#FFD700",
-          });
-        }
-      }
     }
 
     requestAnimationFrame(processFrame);
+  }
+
+  async function speakUp(text: string){
+    if (!timeout!){
+        timeout = true;
+        TextToSpeech.speak({text, lang:"de-DE"}).catch(console.error);
+        setTimeout(() => (timeout = false), 4000);
+    }
   }
 </script>
 

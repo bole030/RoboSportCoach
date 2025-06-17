@@ -12,7 +12,7 @@
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
 	},
 	"devDependencies": {
-		"@capacitor/cli": "^7.2.0",
+		"@capacitor/cli": "^7.3.0",
 		"@sveltejs/adapter-auto": "^6.0.0",
 		"@sveltejs/adapter-node": "^5.2.12",
 		"@sveltejs/adapter-static": "^3.0.8",
@@ -30,6 +30,8 @@
 		"vite": "^6.2.6"
 	},
 	"dependencies": {
+		"@capacitor-community/speech-recognition": "^7.0.1",
+		"@capacitor-community/text-to-speech": "^6.0.0",
 		"@capacitor/android": "^7.2.0",
 		"@capacitor/core": "^7.2.0",
 		"@mediapipe/tasks-genai": "^0.10.23",
