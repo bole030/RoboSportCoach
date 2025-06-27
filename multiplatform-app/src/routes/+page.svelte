@@ -8,6 +8,7 @@
     DrawingUtils,
     type Landmark,
   } from "@mediapipe/tasks-vision";
+  import {CapacitorHttp} from "@capacitor/core";
 
   let canvasEl: HTMLCanvasElement;
   let videoEl: HTMLVideoElement;
@@ -51,6 +52,7 @@
 
   // Initialize time for TTS
   let timeout: boolean = false;
+  let timeout2: boolean = false;
 
   onMount(async () => {
     videoEl = document.createElement("video");
@@ -178,14 +180,19 @@
       const height_dif_l = lHip.x-lElbow.x;
 
       if (height_dif_r <= 0 || height_dif_l <= 0 || angle_planck_r > 190 || angle_planck_l > 190)
-        {speakUp("Rücken zu niedrig");}
+        {speakUp("Rücken zu niedrig");
+         doGet("http://192.168.204.235:443/color?c=3");}
       else if (angle_planck_r < 160 || angle_planck_l < 160)
-        {speakUp("Rücken zu hoch");}
+        {speakUp("Rücken zu hoch");
+         doGet("http://192.168.204.235:443/color?c=3");}
       else if (angle_armpit_r > 90 || angle_armpit_l > 90)
-        {speakUp("Arm zu weit vorne");}
+        {speakUp("Arm zu weit vorne");
+         doGet("http://192.168.204.235:443/color?c=3");}
       else if (angle_armpit_r < 40 || angle_armpit_l < 40)
-        {speakUp("Arme zu weit hinten");}
-      else speakUp("Good plank");
+        {speakUp("Arme zu weit hinten");
+         doGet("http://192.168.204.235:443/color?c=3");}
+      else {speakUp("Good plank");
+            doGet("http://192.168.204.235:443/color?c=1");}
       // drawing pose
       const poseScreenLandmarks = poseResult.landmarks[0];
       drawUtils.drawConnectors(
@@ -199,12 +206,27 @@
   }
 
   async function speakUp(text: string){
-    if (!timeout!){
+    if (!timeout){
         timeout = true;
         TextToSpeech.speak({text, lang:"de-DE"}).catch(console.error);
         setTimeout(() => (timeout = false), 4000);
     }
   }
+  const doGet = (Url: string) => {
+    const options = {
+      url: Url,
+      headers: {},
+      params: {},
+    };
+    if (!timeout2){
+        timeout = true;
+        const response: HttpResponse = CapacitorHttp.get(options);
+        setTimeout(() => (timeout2 = false), 4000);
+    }
+
+    // or...
+    // const response = await CapacitorHttp.request({ ...options, method: 'GET' })
+  };
 </script>
 
 <div class="absolute w-screen h-screen {good ? 'bg-green-700' : 'bg-zinc-800'}">

@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  // IMPORTANT: Importing from the deprecated package as requested
   import { SpeechRecognition } from '@capacitor-community/speech-recognition';
+  import type { PermissionState } from '@capacitor/core';
 
-  let isListening = false;
-  let transcribedText = '';
-  let isAvailable = false;
-  let statusMessage = 'Initializing...';
+  let isListening = $state(false);
+  let transcribedText = $state('');
+  let isAvailable = $state(false);
+  let permission: PermissionState = $state("denied");
+  let statusMessage = $state('Initializing...');
 
   // Array to hold the listener handles for cleanup
   let listenerHandles: any[] = [];
@@ -16,12 +17,10 @@
     try {
       isAvailable = (await SpeechRecognition.available()).available;
       if (isAvailable) {
-        statusMessage = 'Plugin is available. Checking permissions...';
-        const permission = await SpeechRecognition.checkPermissions();
-        if (!permission) {
-          await SpeechRecognition.checkPermissions();
-        }
-        statusMessage = 'Ready to listen';
+          statusMessage = 'Plugin is available. Checking permissions...';
+          await SpeechRecognition.requestPermissions()
+          await SpeechRecognition.checkPermissions().then((value)=>{
+          permission = value.speechRecognition});
       } else {
         statusMessage = 'Speech recognition not available on this device.';
       }
@@ -36,7 +35,7 @@
         transcribedText = data.matches.join(' ');
       }
     });
-
+    
     // Add the handle to our array for later cleanup
     listenerHandles.push(partialResultHandle);
   });
@@ -48,12 +47,16 @@
 
   // Function to start the recognition process
   async function startRecognition() {
-    if (!isAvailable || isListening) return;
-
+    if (!isAvailable || permission == "denied" || isListening) return;
+    
     transcribedText = '';
     isListening = true;
     statusMessage = 'Listening...';
 
+    await SpeechRecognition.requestPermissions()
+    await SpeechRecognition.checkPermissions().then((value)=>{
+    permission = value.speechRecognition});
+    
     try {
       await SpeechRecognition.start({
         language: 'en-US',
@@ -70,10 +73,10 @@
   async function stopRecognition() {
     if (!isListening) return;
 
+    isListening = false;
     try {
       await SpeechRecognition.stop();
     } finally {
-      isListening = false;
       statusMessage = 'Stopped listening';
     }
   }
@@ -82,7 +85,8 @@
 <main>
   <h1>Deprecated Speech Recognizer (Svelte)</h1>
   <p class="status">{statusMessage}</p>
-
+  <p class="status">{permission}</p>
+  
   {#if isAvailable}
     <div class="controls">
       {#if isListening}
@@ -95,13 +99,13 @@
         </button>
       {/if}
     </div>
-
+    
     {#if transcribedText}
       <div class="result-box">
         <p>{transcribedText}</p>
       </div>
     {/if}
-
+    
   {:else}
     <p class="error">This feature is not available on your device.</p>
   {/if}
