@@ -13,40 +13,37 @@
   import { stateMachine, initialState, AppState, type StateContext } from "./stateMachine";
 
   // --- Konstanten ---
-  const PLANK_DURATION = 30; // 30 Sekunden
+  const PLANK_DURATION = 30;
+  const START_SIGNAL_DURATION = 3000;
+  const REMINDER_DELAY = 5000;
 
   // --- Zustandsvariablen ---
+  let currentState: AppState = $state(initialState);
+  let feedbackMessage: string = $state("Initialisiere...");
   let plankTimeRemaining: number = $state(PLANK_DURATION);
 
   // --- Timer & Gesten-Steuerung ---
-  let countdownInterval: any = null; // NodeJS.Timeout ist im Browser nicht bekannt
+  let countdownInterval: any = null;
+  let thumbUpStartTime: number | null = null;
+  let timeEnteredState: number = $state(0);
+  let hasGivenReminder: boolean = $state(false);
+  
+  // --- Rohdaten & Kontrollvariablen ---
+  let landmarks: TrackedLandmarks = $state({} as TrackedLandmarks);
+  let angles: { [key: string]: number } = $state({});
+  let videoReady: boolean = false;
+  let ttsTimeout: boolean = false;
+  let httpTimeout: boolean = false;
 
-  // ... andere Variablen bleiben gleich ...
+  // --- HTML & MediaPipe-Variablen ---
   let canvasEl: HTMLCanvasElement;
   let videoEl: HTMLVideoElement;
   let poseLandmarker: PoseLandmarker | undefined;
   let handLandmarker: HandLandmarker | undefined;
   let drawUtils: DrawingUtils;
-  
-  // --- Core Application State ---
-  let currentState: AppState = $state(initialState);
-  let feedbackMessage: string = $state("Initializing...");
-  let thumbDirection: 'up' | 'down' | 'left' | 'right' | 'none' = $state('none');
-
-  // --- Raw Data State ---
-  let landmarks: TrackedLandmarks = $state({} as TrackedLandmarks);
-  let angles: { [key: string]: number } = $state({});
-
-  // --- Control Variables ---
-  let videoReady: boolean = false;
-  let ttsTimeout: boolean = false;
-  let httpTimeout: boolean = false;
-  let thumbUpStartTime: number | null = null;
-  const START_SIGNAL_DURATION = 3000; // 3 seconds
 
   onMount(() => {
     let animationFrameId: number;
-
     const initialize = async () => {
       videoEl = document.createElement("video");
       videoEl.autoplay = true;
@@ -60,13 +57,11 @@
         [poseLandmarker, handLandmarker] = await Promise.all([
           PoseLandmarker.createFromOptions(vision, {
             baseOptions: { modelAssetPath: `/models/pose_landmarker_full.task`, delegate: "GPU" },
-            runningMode: "VIDEO",
-            numPoses: 1,
+            runningMode: "VIDEO", numPoses: 1,
           }),
           HandLandmarker.createFromOptions(vision, {
             baseOptions: { modelAssetPath: `/models/hand_landmarker.task`, delegate: "GPU" },
-            runningMode: "VIDEO",
-            numHands: 1, // Only need one hand for the start signal
+            runningMode: "VIDEO", numHands: 1,
           }),
         ]);
         const stream = await navigator.mediaDevices.getUserMedia({ video: true });
@@ -78,54 +73,60 @@
           canvasEl.height = videoEl.videoHeight;
           const ctx = canvasEl.getContext("2d")!;
           drawUtils = new DrawingUtils(ctx);
+          timeEnteredState = performance.now();
           animationFrameId = requestAnimationFrame(processFrame);
           
-          // Trigger the onEnter for the very first state
-          stateMachine[currentState].onEnter?.({ landmarks, angles, actions, isStartSignalHeld: false, isCountdownComplete: false});
+          stateMachine[currentState].onEnter?.({ landmarks, angles, actions, isStartSignalHeld: false, isCountdownComplete: false });
         };
       } catch (error) { 
         console.error("Initialization Error:", error);
-        alert("Failed to initialize camera. Please check permissions and console for details.");
+        alert("Kamera konnte nicht initialisiert werden. Bitte Berechtigungen prüfen.");
       }
     };
-
     initialize();
 
-    return () => { // Cleanup function
+    return () => {
       if (animationFrameId) cancelAnimationFrame(animationFrameId);
       if (videoEl?.srcObject) (videoEl.srcObject as MediaStream).getTracks().forEach(track => track.stop());
       poseLandmarker?.close();
       handLandmarker?.close();
+      actions.pauseTimer();
     };
   });
 
   function updateState(context: StateContext) {
-    const currentStateDefinition = stateMachine[currentState];
-    
-    for (const transition of currentStateDefinition.transitions) {
+    const currentDef = stateMachine[currentState];
+    for (const transition of currentDef.transitions) {
       if (transition.condition(context)) {
-        // onExit für den alten Zustand aufrufen
-        currentStateDefinition.onExit?.(context);
-        // Zustand wechsel
+        currentDef.onExit?.(context);
         currentState = transition.to;
-
-        stateMachine[currentState].onEnter?.(context);
-        break; 
-      }else{
         
+        timeEnteredState = performance.now();
+        hasGivenReminder = false;
+        
+        stateMachine[currentState].onEnter?.(context);
+        break;
       }
     }
   }
 
+  function handleReminder(context: StateContext) {
+    if (hasGivenReminder || !timeEnteredState) return;
+    const timeInCurrentState = performance.now() - timeEnteredState;
+    if (timeInCurrentState > REMINDER_DELAY) {
+      stateMachine[currentState].onStay?.(context);
+      hasGivenReminder = true;
+    }
+  }
+
   function processFrame(): void {
-    if (!poseLandmarker || !handLandmarker || !videoReady || !drawUtils || videoEl.readyState < 2) {
+    if (!videoEl || !drawUtils || !videoReady || !poseLandmarker || !handLandmarker || videoEl.readyState < 2) {
       requestAnimationFrame(processFrame);
       return;
     }
     const now = performance.now();
     const poseResult = poseLandmarker.detectForVideo(videoEl, now);
     const handResult = handLandmarker.detectForVideo(videoEl, now);
-
     const ctx = canvasEl.getContext("2d")!;
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
     ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
@@ -135,92 +136,91 @@
 
     if (handResult.landmarks?.length > 0) {
         const thumbDirection = detectThumbDirection(handResult.landmarks[0]);
-        
-        // Daumen runter: Reset auslösen
-        // if (thumbDirection === 'down') {
-            // actions.resetWorkout();
-        //     requestAnimationFrame(processFrame); // Loop fortsetzen
+        // if (thumbDirection === 'down' && currentState !== AppState.WAITING_FOR_START_SIGNAL) {
+        //     actions.resetWorkout();
+        //     requestAnimationFrame(processFrame);
         //     return;
         // }
-
-        // Daumen hoch: Startsignal-Logik
         if (currentState === AppState.WAITING_FOR_START_SIGNAL && thumbDirection === 'up') {
-            if (thumbUpStartTime === null) {
-                thumbUpStartTime = now; // Start the timer
-            }
-            if (now - thumbUpStartTime > START_SIGNAL_DURATION) {
-                isStartSignalHeld = true;
-            }
+            if (thumbUpStartTime === null) { thumbUpStartTime = now; }
+            if (now - thumbUpStartTime > START_SIGNAL_DURATION) isStartSignalHeld = true;
         } else {
-            thumbUpStartTime = null; // Reset timer if thumb is not up
+            thumbUpStartTime = null;
         }
     } else {
-        thumbUpStartTime = null; // Reset timer if no hand is detected
+        thumbUpStartTime = null;
     }
 
-    // --- Posen-Erkennung & Zustands-Update ---
+    const context: StateContext = {
+      landmarks: {} as TrackedLandmarks,
+      angles: {},
+      actions,
+      isStartSignalHeld,
+      isCountdownComplete
+    };
+
     if (poseResult.worldLandmarks?.length > 0) {
-      const poseWorldLandmarks = poseResult.worldLandmarks[0];
-      landmarks = {
-        rShoulder: poseWorldLandmarks[11], lShoulder: poseWorldLandmarks[12],
-        rElbow:    poseWorldLandmarks[13], lElbow:    poseWorldLandmarks[14],
-        rWrist:    poseWorldLandmarks[15], lWrist:    poseWorldLandmarks[16],
-        rHip:      poseWorldLandmarks[23], lHip:      poseWorldLandmarks[24],
-        rKnee:     poseWorldLandmarks[25], lKnee:     poseWorldLandmarks[26],
+      const worldLandmarks = poseResult.worldLandmarks[0];
+      // Screen landmarks for drawing
+      const screenLandmarks = poseResult.landmarks[0];
+
+      context.landmarks = {
+        rShoulder: worldLandmarks[11], lShoulder: worldLandmarks[12],
+        rElbow:    worldLandmarks[13], lElbow:    worldLandmarks[14],
+        rWrist:    worldLandmarks[15], lWrist:    worldLandmarks[16],
+        rHip:      worldLandmarks[23], lHip:      worldLandmarks[24],
+        rKnee:     worldLandmarks[25], lKnee:     worldLandmarks[26],
+      };
+      context.angles = {
+        angle_armpit_r: Math.round(calculateAngle(context.landmarks.rElbow, context.landmarks.rShoulder, context.landmarks.rHip)),
+        angle_armpit_l: Math.round(calculateAngle(context.landmarks.lElbow, context.landmarks.lShoulder, context.landmarks.lHip)),
+        angle_planck_r: Math.round(calculateAngle(context.landmarks.rShoulder, context.landmarks.rHip, context.landmarks.rKnee)),
+        angle_planck_l: Math.round(calculateAngle(context.landmarks.lShoulder, context.landmarks.lHip, context.landmarks.lKnee)),
       };
       
-      angles = {
-        angle_armpit_r: Math.round(calculateAngle(landmarks.rElbow, landmarks.rShoulder, landmarks.rHip)),
-        angle_armpit_l: Math.round(calculateAngle(landmarks.lElbow, landmarks.lShoulder, landmarks.lHip)),
-        angle_planck_r: Math.round(calculateAngle(landmarks.rShoulder, landmarks.rHip, landmarks.rKnee)),
-        angle_planck_l: Math.round(calculateAngle(landmarks.lShoulder, landmarks.lHip, landmarks.lKnee)),
-      };
+      // Zeichne die Körper-Pose
+      drawUtils.drawConnectors(screenLandmarks, PoseLandmarker.POSE_CONNECTIONS);
+      drawUtils.drawLandmarks(screenLandmarks, { radius: 5 });
 
-      thumbDirection = handResult.landmarks?.length > 0 ? detectThumbDirection(handResult.landmarks[0]) : 'none';
-
-      // Feed the current data into our state machine
-      updateState({ landmarks, angles, actions, isStartSignalHeld, isCountdownComplete });
-
-      // Drawing logic remains the same
-      drawUtils.drawConnectors(poseResult.landmarks[0], PoseLandmarker.POSE_CONNECTIONS);
-      drawUtils.drawLandmarks(poseResult.landmarks[0], { radius: 5 });
-      handResult.landmarks?.forEach(hand => {
-        drawUtils.drawConnectors(hand, HandLandmarker.HAND_CONNECTIONS);
-        drawUtils.drawLandmarks(hand, { radius: 3, color: "#FFD700" });
-      });
-    } else if (currentState !== AppState.WAITING_FOR_START_SIGNAL){
-        // If no landmarks are detected, we might want to transition back to IDLE
-        if (currentState !== AppState.IDLE) {
-            currentState = AppState.IDLE;
-            stateMachine[currentState].onEnter?.({ landmarks, angles, actions, isStartSignalHeld: false, isCountdownComplete });
+      // HINZUGEFÜGT: Zeichne die Hand-Pose
+      if (handResult.landmarks) {
+        for (const handLandmarks of handResult.landmarks) {
+          drawUtils.drawConnectors(handLandmarks, HandLandmarker.HAND_CONNECTIONS, {
+            color: "#FFFFFF",
+            lineWidth: 2,
+          });
+          drawUtils.drawLandmarks(handLandmarks, { 
+            color: "#FFD700",
+            radius: 4 
+          });
         }
-    } else {
-        // This handles the case where no body is detected, but we are still waiting for the thumb signal
-        updateState({ landmarks, angles, actions, isStartSignalHeld, isCountdownComplete });
+      }
     }
+    
+    updateState(context);
+    handleReminder(context);
+    
     requestAnimationFrame(processFrame);
   }
 
-  // --- Actions & Helpers ---
-  // These are passed into the state machine context
   const actions = {
-    speak: (text: string) => {
+    speak: (text: string, isReminder: boolean = false) => {
       if (ttsTimeout) return;
-      feedbackMessage = text; // Update UI message
+      feedbackMessage = text;
       ttsTimeout = true;
       TextToSpeech.speak({ text, lang: "de-DE" }).catch(console.error);
-      setTimeout(() => (ttsTimeout = false), 1000);
+      setTimeout(() => { ttsTimeout = false; }, 4000);
     },
     sendSignal: (colorCode: 1 | 3) => {
       if (httpTimeout) return;
       httpTimeout = true;
       CapacitorHttp.get({ url: `http://192.168.204.235:443/color?c=${colorCode}` }).catch(e => console.error("Http request failed", e));
-      setTimeout(() => (httpTimeout = false), 1000);
+      setTimeout(() => { httpTimeout = false; }, 4000);
     },
     startTimer: () => {
-      if (countdownInterval) return; // Verhindern, dass mehrere Intervalle laufen
+      if (countdownInterval) return;
       countdownInterval = setInterval(() => {
-        plankTimeRemaining -= 1;
+        if (plankTimeRemaining > 0) plankTimeRemaining -= 1;
       }, 1000);
     },
     pauseTimer: () => {
@@ -232,7 +232,7 @@
       plankTimeRemaining = PLANK_DURATION;
       currentState = AppState.WAITING_FOR_START_SIGNAL;
       stateMachine[currentState].onEnter?.({ 
-          landmarks, angles, actions, isStartSignalHeld: false, isCountdownComplete: false 
+          landmarks: {} as TrackedLandmarks, angles: {}, actions, isStartSignalHeld: false, isCountdownComplete: false 
       });
     },
   };
@@ -263,8 +263,8 @@
     <canvas bind:this={canvasEl} class="w-[80%] h-auto object-contain"></canvas>
     <div class="w-[20%] flex flex-col justify-between p-4 text-white">
         <div>
-            <h2 class="text-2xl font-bold mb-4">Status</h2>
-            <p class="p-2 rounded-lg {currentState.includes('ERROR') ? 'bg-red-500/50' : 'bg-blue-500/50'}">
+            <h2 class="text-2xl font-bold mb-2">Status</h2>
+            <p class="p-2 rounded-lg {String(currentState).includes('ERROR') ? 'bg-red-500/50' : 'bg-blue-500/50'}">
                 {currentState}
             </p>
             
@@ -275,12 +275,8 @@
               </p>
             {/if}
 
-            <h2 class="text-2xl font-bold mt-6 mb-4">Feedback</h2>
+            <h2 class="text-2xl font-bold mt-6 mb-2">Feedback</h2>
             <p class="text-lg">{feedbackMessage}</p>
-        </div>
-        
-        <div class="text-lg">
-            Thumb: <span class="font-bold capitalize">{thumbDirection}</span>
         </div>
     </div>
   </div>
@@ -289,18 +285,5 @@
 <style>
   canvas {
     transform: scaleX(-1);
-  }
-  progress {
-    appearance: none;
-  }
-  progress::-webkit-progress-bar {
-    background-color: #eee;
-    border-radius: 2px;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25) inset;
-  }
-  progress::-webkit-progress-value {
-    background-color: #4ade80; /* green-400 */
-    border-radius: 2px; 
-    transition: width 0.1s ease;
   }
 </style>
