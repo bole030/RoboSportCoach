@@ -105,12 +105,14 @@
     for (const transition of currentStateDefinition.transitions) {
       if (transition.condition(context)) {
         // onExit für den alten Zustand aufrufen
-        currentStateDefinition.onExit?.(context, );
+        currentStateDefinition.onExit?.(context);
         // Zustand wechsel
         currentState = transition.to;
 
         stateMachine[currentState].onEnter?.(context);
         break; 
+      }else{
+        
       }
     }
   }
