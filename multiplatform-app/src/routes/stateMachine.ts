@@ -2,7 +2,6 @@
 
 import type { TrackedLandmarks } from "./poses";
 
-// Definiere alle möglichen Zustände der Anwendung.
 export enum AppState {
   WAITING_FOR_START_SIGNAL = "WAITING_FOR_START_SIGNAL",
   IDLE = "IDLE",
@@ -12,10 +11,8 @@ export enum AppState {
   PLANK_ERROR_GENERAL = "PLANK_ERROR_GENERAL",
   PLANK_ERROR_BACK_HIGH = "PLANK_ERROR_BACK_HIGH",
   PLANK_ERROR_BACK_LOW = "PLANK_ERROR_BACK_LOW",
-  PLANK_ERROR_ARMS_BACKWARD = "PLANK_ERROR_ARMS_BACKWARD",
 }
 
-// Definiert alle Echtzeit-Daten und Aktionen.
 export interface StateContext {
   landmarks: TrackedLandmarks;
   angles: { [key: string]: number };
@@ -38,32 +35,54 @@ interface Transition {
 interface StateDefinition {
   onEnter?: (context: StateContext) => void;
   onExit?: (context: StateContext) => void;
-  onStay?: (context: StateContext) => void; // NEU: Hook für verzögertes Feedback
+  onStay?: (context: StateContext) => void;
   transitions: Transition[];
 }
 
-// --- Saubere, spezifische Bedingungen für Zustandsübergänge ---
+// --- Bedingungen angepasst für 360°-Winkel ---
 const isCountdownComplete: Condition = ({ isCountdownComplete }) =>
   isCountdownComplete;
 const hasStartSignal: Condition = ({ isStartSignalHeld }) => isStartSignalHeld;
-const isPlankPosition: Condition = ({ landmarks }) =>
-  landmarks.rWrist?.y > landmarks.rKnee?.y &&
-  landmarks.lWrist?.y > landmarks.lKnee?.y;
-const isPlankFormCorrect: Condition = ({ angles }) =>
-  angles.angle_planck_r >= 160 &&
-  angles.angle_planck_r <= 190 &&
-  angles.angle_planck_l >= 160 &&
-  angles.angle_planck_l <= 190 &&
-  angles.angle_armpit_r >= 40 &&
-  angles.angle_armpit_r <= 90;
-const isBackTooHigh: Condition = ({ angles }) =>
-  angles.angle_planck_r < 160 || angles.angle_planck_l < 160;
-const isBackTooLow: Condition = ({ angles }) =>
-  angles.angle_planck_r > 190 || angles.angle_planck_l > 190;
-const areArmsTooFarBackward: Condition = ({ angles }) =>
-  angles.angle_armpit_r < 40 || angles.angle_armpit_l < 40;
+const isPlankPosition: Condition = ({ landmarks, angles }) => {
+  console.log(angles.angle_planck_r);
+  console.log(angles.angle_planck_l);
+  return (
+    landmarks.rWrist?.y > landmarks.rKnee?.y &&
+    landmarks.lWrist?.y > landmarks.lKnee?.y
+  );
+};
 
-// --- Die Zustandsmaschine ---
+// Eine korrekte Plank ist immer noch eine gerade Linie (nahe 180°)
+const isPlankFormCorrect: Condition = ({ angles }) => {
+  console.log(angles.angle_planck_r);
+  console.log(angles.angle_planck_l);
+  return (
+    angles.angle_planck_r >= 160 &&
+    angles.angle_planck_r <= 190 &&
+    angles.angle_planck_l >= 160 &&
+    angles.angle_planck_l <= 190 &&
+    angles.angle_armpit_r >= 40 &&
+    angles.angle_armpit_r <= 90
+  );
+};
+
+const isBackTooHigh: Condition = ({ angles }) => {
+  console.log(angles.angle_planck_r);
+  console.log(angles.angle_planck_l);
+  return angles.angle_planck_r < 160 || angles.angle_planck_l < 160;
+};
+
+// Ein durchhängender Rücken hat jetzt einen Winkel > 185°
+const isBackTooLow: Condition = ({ angles }) => {
+  console.log(angles.angle_planck_r);
+  console.log(angles.angle_planck_l);
+  return angles.angle_planck_r > 190 || angles.angle_planck_l > 190;
+};
+
+const areArmsTooFarBackward: Condition = ({ angles }) =>
+  angles.angle_armpit_r < 40 && angles.angle_armpit_l < 40;
+
+// --- Die Zustandsmaschine (robust und lückenlos) ---
 export const stateMachine: Record<AppState, StateDefinition> = {
   [AppState.WAITING_FOR_START_SIGNAL]: {
     onEnter: ({ actions }) =>
@@ -79,10 +98,7 @@ export const stateMachine: Record<AppState, StateDefinition> = {
     transitions: [
       { to: AppState.PLANK_ERROR_BACK_LOW, condition: isBackTooLow },
       { to: AppState.PLANK_ERROR_BACK_HIGH, condition: isBackTooHigh },
-      {
-        to: AppState.PLANK_ERROR_ARMS_BACKWARD,
-        condition: areArmsTooFarBackward,
-      },
+
       { to: AppState.PLANK_CORRECT, condition: isPlankFormCorrect },
       { to: AppState.PLANK_ERROR_GENERAL, condition: isPlankPosition },
       { to: AppState.IDLE, condition: () => true },
@@ -115,7 +131,8 @@ export const stateMachine: Record<AppState, StateDefinition> = {
     ],
   },
   [AppState.PLANK_ERROR_BACK_LOW]: {
-    onEnter: ({ actions }) => actions.speak("Rücken zu niedrig."),
+    onEnter: ({ actions }) =>
+      actions.speak("Rücken zu niedrig oder durchhängend."),
     onStay: ({ actions }) =>
       actions.speak("Rücken ist immer noch zu niedrig.", true),
     transitions: [
@@ -125,17 +142,7 @@ export const stateMachine: Record<AppState, StateDefinition> = {
       },
     ],
   },
-  [AppState.PLANK_ERROR_ARMS_BACKWARD]: {
-    onEnter: ({ actions }) => actions.speak("Arme zu weit hinten."),
-    onStay: ({ actions }) =>
-      actions.speak("Arme sind immer noch zu weit hinten.", true),
-    transitions: [
-      {
-        to: AppState.DETECTING_PLANK,
-        condition: (context) => !areArmsTooFarBackward(context),
-      },
-    ],
-  },
+
   [AppState.PLANK_ERROR_GENERAL]: {
     onEnter: ({ actions }) =>
       actions.speak("Haltung korrigieren. Timer pausiert."),

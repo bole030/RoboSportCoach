@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">robocoach</string>
-    <string name="title_activity_main">robocoach</string>
-    <string name="package_name">com.lennartkeller.robocoach</string>
-    <string name="custom_url_scheme">com.lennartkeller.robocoach</string>
-</resources>

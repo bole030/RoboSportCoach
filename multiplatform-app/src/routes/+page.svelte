@@ -16,6 +16,7 @@
   const PLANK_DURATION = 30;
   const START_SIGNAL_DURATION = 3000;
   const REMINDER_DELAY = 5000;
+  const sideNormal = { x: 1, y: 0, z: 0 }; // Normale für 360°-Winkel
 
   // --- Zustandsvariablen ---
   let currentState: AppState = $state(initialState);
@@ -76,6 +77,7 @@
           timeEnteredState = performance.now();
           animationFrameId = requestAnimationFrame(processFrame);
           
+          // Initiales onEnter für den Start-State ausführen
           stateMachine[currentState].onEnter?.({ landmarks, angles, actions, isStartSignalHeld: false, isCountdownComplete: false });
         };
       } catch (error) { 
@@ -94,22 +96,62 @@
     };
   });
 
-  function updateState(context: StateContext) {
+  /**
+   * MODIFIZIERT: Sendet jetzt bei jedem Fehlerzustand automatisch ein rotes Signal.
+   * Die Sprachansagen kommen weiterhin aus den onEnter-Hooks der State Machine.
+   */
+  // Ersetze die komplette updateState-Funktion hiermit:
+
+// Ersetze die komplette updateState-Funktion hiermit:
+
+function updateState(context: StateContext) {
+  let stateHasChanged = true;
+  let maxLoops = 10; // SICHERUNG: Verhindert Endlosschleifen
+
+  while (stateHasChanged && maxLoops > 0) {
+    stateHasChanged = false;
+    maxLoops--; // Zähler bei jeder Iteration verringern
+
     const currentDef = stateMachine[currentState];
+
     for (const transition of currentDef.transitions) {
       if (transition.condition(context)) {
-        currentDef.onExit?.(context);
-        currentState = transition.to;
-        
-        timeEnteredState = performance.now();
-        hasGivenReminder = false;
-        
-        stateMachine[currentState].onEnter?.(context);
-        break;
+        if (currentState !== transition.to) {
+          // --- Zustand wechselt ---
+          currentDef.onExit?.(context);
+          currentState = transition.to;
+          
+          timeEnteredState = performance.now();
+          hasGivenReminder = false;
+          
+          if (currentState.toString().includes('ERROR')) {
+            actions.sendSignal(3);
+          }
+          
+          stateMachine[currentState].onEnter?.(context);
+
+          // Da sich der Zustand geändert hat, signalisieren wir, dass die Schleife weiterlaufen soll.
+          stateHasChanged = true;
+          break;
+        }
       }
     }
   }
 
+  // NEU: Warnung ausgeben, falls die Schleife ihr Limit erreicht hat.
+  // Das hilft bei der Fehlersuche, falls die Zustandslogik instabil ist.
+  if (maxLoops <= 0) {
+    console.warn(
+      "State machine loop limit reached. The state logic might be unstable.",
+      "Final state:", currentState
+    );
+  }
+}
+
+  /**
+   * KORRIGIERT: Die Logik wurde korrigiert, damit Erinnerungen
+   * nur nach der eingestellten Verzögerung (REMINDER_DELAY) ausgegeben werden.
+   */
   function handleReminder(context: StateContext) {
     if (hasGivenReminder || !timeEnteredState) return;
     const timeInCurrentState = performance.now() - timeEnteredState;
@@ -136,11 +178,6 @@
 
     if (handResult.landmarks?.length > 0) {
         const thumbDirection = detectThumbDirection(handResult.landmarks[0]);
-        // if (thumbDirection === 'down' && currentState !== AppState.WAITING_FOR_START_SIGNAL) {
-        //     actions.resetWorkout();
-        //     requestAnimationFrame(processFrame);
-        //     return;
-        // }
         if (currentState === AppState.WAITING_FOR_START_SIGNAL && thumbDirection === 'up') {
             if (thumbUpStartTime === null) { thumbUpStartTime = now; }
             if (now - thumbUpStartTime > START_SIGNAL_DURATION) isStartSignalHeld = true;
@@ -161,7 +198,6 @@
 
     if (poseResult.worldLandmarks?.length > 0) {
       const worldLandmarks = poseResult.worldLandmarks[0];
-      // Screen landmarks for drawing
       const screenLandmarks = poseResult.landmarks[0];
 
       context.landmarks = {
@@ -172,27 +208,18 @@
         rKnee:     worldLandmarks[25], lKnee:     worldLandmarks[26],
       };
       context.angles = {
-        angle_armpit_r: Math.round(calculateAngle(context.landmarks.rElbow, context.landmarks.rShoulder, context.landmarks.rHip)),
-        angle_armpit_l: Math.round(calculateAngle(context.landmarks.lElbow, context.landmarks.lShoulder, context.landmarks.lHip)),
-        angle_planck_r: Math.round(calculateAngle(context.landmarks.rShoulder, context.landmarks.rHip, context.landmarks.rKnee)),
-        angle_planck_l: Math.round(calculateAngle(context.landmarks.lShoulder, context.landmarks.lHip, context.landmarks.lKnee)),
+        angle_armpit_r: Math.round(calculateAngle(context.landmarks.rElbow, context.landmarks.rShoulder, context.landmarks.rHip, sideNormal)),
+        angle_planck_r: Math.round(calculateAngle(context.landmarks.rShoulder, context.landmarks.rHip, context.landmarks.rKnee, sideNormal)),
+        angle_planck_l: Math.round(calculateAngle(context.landmarks.lShoulder, context.landmarks.lHip, context.landmarks.lKnee, sideNormal)),
       };
       
-      // Zeichne die Körper-Pose
       drawUtils.drawConnectors(screenLandmarks, PoseLandmarker.POSE_CONNECTIONS);
       drawUtils.drawLandmarks(screenLandmarks, { radius: 5 });
 
-      // HINZUGEFÜGT: Zeichne die Hand-Pose
       if (handResult.landmarks) {
         for (const handLandmarks of handResult.landmarks) {
-          drawUtils.drawConnectors(handLandmarks, HandLandmarker.HAND_CONNECTIONS, {
-            color: "#FFFFFF",
-            lineWidth: 2,
-          });
-          drawUtils.drawLandmarks(handLandmarks, { 
-            color: "#FFD700",
-            radius: 4 
-          });
+          drawUtils.drawConnectors(handLandmarks, HandLandmarker.HAND_CONNECTIONS, { color: "#FFFFFF", lineWidth: 2 });
+          drawUtils.drawLandmarks(handLandmarks, { color: "#FFD700", radius: 4 });
         }
       }
     }
@@ -237,7 +264,7 @@
     },
   };
 
-  function calculateAngle(A: Point3D, B: Point3D, C: Point3D): number {
+  function calculateAngle(A: Point3D, B: Point3D, C: Point3D, planeNormal: Point3D): number {
     const v1 = { x: A.x - B.x, y: A.y - B.y, z: A.z - B.z };
     const v2 = { x: C.x - B.x, y: C.y - B.y, z: C.z - B.z };
     const dotProduct = v1.x * v2.x + v1.y * v2.y + v1.z * v2.z;
@@ -245,8 +272,19 @@
     const mag2 = Math.sqrt(v2.x ** 2 + v2.y ** 2 + v2.z ** 2);
     if (mag1 === 0 || mag2 === 0) return 0;
     const cosineAngle = Math.max(-1, Math.min(1, dotProduct / (mag1 * mag2)));
-    return Math.acos(cosineAngle) * (180 / Math.PI);
-  }
+    const angle = Math.acos(cosineAngle) * (180 / Math.PI);
+    const crossProduct = {
+        x: v1.y * v2.z - v1.z * v2.y,
+        y: v1.z * v2.x - v1.x * v2.z,
+        z: v1.x * v2.y - v1.y * v2.x
+    };
+    const orientationDot = crossProduct.x * planeNormal.x + crossProduct.y * planeNormal.y + crossProduct.z * planeNormal.z;
+    if (orientationDot < 0) {
+      return 360 - angle;
+    } else {
+      return angle;
+    }
+}
 
   function detectThumbDirection(handLandmarks: Landmark[]): 'up' | 'down' | 'left' | 'right' {
     const thumbTip = handLandmarks[4];
